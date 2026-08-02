@@ -191,6 +191,18 @@ export async function createAgentSessionServices(
 		}
 	}
 	extensionsResult.runtime.pendingVirtualModelRegistrations = [];
+	for (const { name, stream, extensionPath } of extensionsResult.runtime.pendingHarnessRegistrations) {
+		try {
+			modelRuntime.registerHarness(name, stream);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			diagnostics.push({
+				type: "error",
+				message: `Extension "${extensionPath}" error: ${message}`,
+			});
+		}
+	}
+	extensionsResult.runtime.pendingHarnessRegistrations = [];
 	await modelRuntime.refresh({ allowNetwork: false });
 	// A warning, like invalid settings: the runtime keeps working without the file's models, and an error would
 	// make the CLI exit.
