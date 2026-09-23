@@ -34,6 +34,12 @@ import { SseDecoder } from "../utils/sse.ts";
 import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
 import { uuidv7 } from "../utils/uuid.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
+import {
+	getMidConvoBaseline,
+	getMidConvoEffort,
+	pinMidConvoEffort,
+	responsesEffortUpdate,
+} from "./mid-convo-effort.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { convertResponsesMessages, prepareResponsesPrompt, processResponsesStream } from "./openai-responses-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
@@ -243,14 +249,12 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 	const normalizedContext = resolveTranscript(context, model.compat?.supportsMidConvoSystemMessages);
 
 	(async () => {
-		const configurationUpdateEffort = getConfigurationUpdateEffort(model, options);
 		const output: AssistantMessage = {
 			role: "assistant",
 			content: [],
 			api: "openai-codex-responses" as Api,
 			provider: model.provider,
 			model: model.id,
-			...(configurationUpdateEffort === undefined ? {} : { providerThinkingLevel: configurationUpdateEffort }),
 			usage: {
 				input: 0,
 				output: 0,
@@ -282,11 +286,13 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				options,
 				codexSessionId,
 				grammarToolInputProperties,
-				configurationUpdateEffort,
 			);
 			const nextBody = await options?.onPayload?.(body, model);
 			if (nextBody !== undefined) {
 				body = nextBody as RequestBody;
+			}
+			if (model.compat?.supportsMidConvoEffort) {
+				output.providerThinkingLevel = getMidConvoEffort(body.input, body.reasoning);
 			}
 			const websocketRequestId = codexSessionId || uuidv7();
 			// Codex expects an originator on every request; it is not attribution.
@@ -539,15 +545,6 @@ export const streamSimple: StreamFunction<"openai-codex-responses", SimpleStream
 // Request Building
 // ============================================================================
 
-/** Effort to send in configuration_update items, or undefined to send it as reasoning.effort. */
-function getConfigurationUpdateEffort(
-	model: Model<"openai-codex-responses">,
-	options: OpenAICodexResponsesOptions | undefined,
-): string | undefined {
-	if (!model.compat?.supportsMidConvoEffort || options?.reasoningEffort === undefined) return undefined;
-	return resolveReasoningEffort(model, options.reasoningEffort) ?? undefined;
-}
-
 /** Provider-native effort for a requested level; null when the model takes no reasoning field for it. */
 function resolveReasoningEffort(
 	model: Model<"openai-codex-responses">,
@@ -565,7 +562,6 @@ function buildRequestBody(
 	options: OpenAICodexResponsesOptions | undefined,
 	cacheSessionId: string | undefined,
 	grammarToolInputProperties: ReadonlyMap<string, string>,
-	configurationUpdateEffort: string | undefined,
 ): RequestBody {
 	const supportsStrictMode = model.compat?.supportsStrictMode ?? true;
 	const supportsOpenAIGrammarTools = model.compat?.supportsOpenAIGrammarTools ?? false;
@@ -573,20 +569,17 @@ function buildRequestBody(
 	const supportsToolSearch = model.compat?.supportsToolSearch ?? false;
 	// Keep the system prompt in a leading developer item, not top-level instructions: GPT-6.2+
 	// appends instructions after input, preventing cache reuse across turns (#12273).
-	// On the Codex backend, medium + a high update can reason less than request-level high (#12361).
-	// Pin the initial effort instead. The public OpenAI Responses API was not implicated.
-	const { input, requestTools, requestEffortBaseline } = prepareResponsesPrompt(
+	const { input, requestTools } = prepareResponsesPrompt(
 		model,
 		context,
 		CODEX_TOOL_CALL_PROVIDERS,
 		{
 			grammarToolInputProperties,
 			supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
+			supportsMidConvoEffort: model.compat?.supportsMidConvoEffort ?? false,
 			supportsAdditionalTools,
 			supportsToolSearch,
 			toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
-			configurationUpdateEffort,
-			effortBaseline: "initial",
 		},
 	);
 
@@ -617,7 +610,7 @@ function buildRequestBody(
 	if (requestTools.length > 0) body.tools = requestTools;
 
 	if (options?.reasoningEffort !== undefined) {
-		const effort = requestEffortBaseline ?? resolveReasoningEffort(model, options.reasoningEffort);
+		const effort = resolveReasoningEffort(model, options.reasoningEffort);
 		if (effort !== null) {
 			body.reasoning = {
 				effort,
@@ -626,6 +619,9 @@ function buildRequestBody(
 		}
 	} else if (model.reasoning && model.thinkingLevelMap?.off !== null) {
 		body.reasoning = { effort: model.thinkingLevelMap?.off ?? "none" };
+	}
+	if (model.compat?.supportsMidConvoEffort) {
+		pinMidConvoEffort(input, body.reasoning, getMidConvoBaseline(context.messages, model), responsesEffortUpdate);
 	}
 
 	return body;
