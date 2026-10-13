@@ -1,9 +1,9 @@
-import {
-	type GenerateContentConfig,
-	type GenerateContentParameters,
+import type {
+	GenerateContentConfig,
+	GenerateContentParameters,
 	GoogleGenAI,
-	type HttpOptions,
-	type ThinkingConfig,
+	HttpOptions,
+	ThinkingConfig,
 } from "@google/genai";
 import { calculateCost, clampThinkingLevel } from "../models.ts";
 import type {
@@ -31,6 +31,7 @@ import type { GoogleApiThinkingLevel } from "./google-shared.ts";
 import {
 	convertMessages,
 	convertTools,
+	createGoogleGenAI,
 	formatGooglePromptBlockError,
 	getDisabledGoogleThinkingConfig,
 	getGoogleBudget,
@@ -372,7 +373,7 @@ function createClient(
 		httpOptions.headers = headers;
 	}
 
-	return new GoogleGenAI({ apiKey, httpOptions });
+	return createGoogleGenAI({ apiKey, httpOptions });
 }
 
 function buildParams(
