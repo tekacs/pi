@@ -280,10 +280,10 @@ export function createReadToolDefinition(
 									resizeOptions: ctx?.model?.inputLimits?.images?.resize ?? fallbackResizeOptions,
 								});
 								if (!processed.ok) {
-									const textNote = `Read image file [${mimeType}]\n${processed.message}`;
+									const textNote = `Read image file [${mimeType}]: ${path}\n${processed.message}`;
 									content = [{ type: "text", text: textNote }];
 								} else {
-									let textNote = `Read image file [${processed.mimeType}]`;
+									let textNote = `Read image file [${processed.mimeType}]: ${path}`;
 									if (processed.hints.length > 0) textNote += `\n${processed.hints.join("\n")}`;
 									content = [
 										{ type: "text", text: textNote },

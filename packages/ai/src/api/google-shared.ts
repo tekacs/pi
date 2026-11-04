@@ -280,6 +280,10 @@ function getGeminiMajorVersion(modelId: string): number | undefined {
 }
 
 function supportsMultimodalFunctionResponse(modelId: string): boolean {
+	const lower = modelId.toLowerCase();
+	if (lower.includes("gemini-3") || lower.includes("gemini-4")) {
+		return true;
+	}
 	const geminiMajorVersion = getGeminiMajorVersion(modelId);
 	if (geminiMajorVersion !== undefined) {
 		return geminiMajorVersion >= 3;
