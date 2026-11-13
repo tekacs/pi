@@ -99,9 +99,10 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 
 		try {
 			const apiKey = resolveApiKey(options);
+			const sessionAffinityId = resolveSessionAffinityId(options);
 			// Create the client using either a Vertex API key, if provided, or ADC with project and location
 			const client = apiKey
-				? createClientWithApiKey(model, apiKey, options?.headers, options?.identity, options?.fetch)
+				? createClientWithApiKey(model, apiKey, options?.headers, options?.identity, options?.fetch, sessionAffinityId)
 				: createClient(
 						model,
 						resolveProject(options),
@@ -110,6 +111,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 						options?.env,
 						options?.identity,
 						options?.fetch,
+						sessionAffinityId,
 					);
 			const currentTools = getCurrentTools(normalizedContext.messages);
 			let params = buildParams(model, normalizedContext, options);
@@ -471,6 +473,7 @@ function createClient(
 	env?: ProviderEnv,
 	identity?: ClientIdentity,
 	fetch?: FetchFunction,
+	sessionAffinityId?: string,
 ): GoogleGenAI {
 	const googleAuthOptions = buildGoogleAuthOptions(env);
 	return createGoogleGenAI({
@@ -479,7 +482,7 @@ function createClient(
 		location,
 		apiVersion: API_VERSION,
 		...(googleAuthOptions ? { googleAuthOptions } : {}),
-		httpOptions: buildHttpOptions(model, optionsHeaders, identity, fetch),
+		httpOptions: buildHttpOptions(model, optionsHeaders, identity, fetch, sessionAffinityId),
 	});
 }
 
@@ -489,13 +492,23 @@ function createClientWithApiKey(
 	optionsHeaders?: ProviderHeaders,
 	identity?: ClientIdentity,
 	fetch?: FetchFunction,
+	sessionAffinityId?: string,
 ): GoogleGenAI {
 	return createGoogleGenAI({
 		vertexai: true,
 		apiKey,
 		apiVersion: API_VERSION,
-		httpOptions: buildHttpOptions(model, optionsHeaders, identity, fetch),
+		httpOptions: buildHttpOptions(model, optionsHeaders, identity, fetch, sessionAffinityId),
 	});
+}
+
+function resolveSessionAffinityId(options?: GoogleVertexOptions): string | undefined {
+	const retention = options?.cacheRetention ?? getProviderEnvValue("PI_CACHE_RETENTION", options?.env);
+	if (retention === "none") {
+		return undefined;
+	}
+	const sessionId = (options?.cacheKey ?? options?.sessionId)?.trim();
+	return sessionId ? sessionId : undefined;
 }
 
 function buildHttpOptions(
@@ -503,6 +516,7 @@ function buildHttpOptions(
 	optionsHeaders?: ProviderHeaders,
 	identity?: ClientIdentity,
 	fetch?: FetchFunction,
+	sessionAffinityId?: string,
 ): HttpOptions {
 	// Always pass fetch: without one, @google/genai adds a per-request dispatcher that disables
 	// undici's header and body timeouts, bypassing the idle timeouts of the global dispatcher.
@@ -516,7 +530,13 @@ function buildHttpOptions(
 		}
 	}
 
-	const headers = providerHeadersToRecord(getIdentityHeaders(model, identity), model.headers, optionsHeaders);
+	const sessionHeaders = sessionAffinityId ? { "X-Vertex-Ai-Session-Id": sessionAffinityId } : undefined;
+	const headers = providerHeadersToRecord(
+		getIdentityHeaders(model, identity),
+		sessionHeaders,
+		model.headers,
+		optionsHeaders,
+	);
 	if (headers) {
 		httpOptions.headers = headers;
 	}
