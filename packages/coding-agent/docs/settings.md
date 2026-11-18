@@ -21,7 +21,8 @@ Add `"$schema": "https://pi.dev/schemas/settings.schema.json"` to `settings.json
 | `notices.cacheWarming` | boolean | `false` | Show the cost of cache warming requests. |
 | `notices.compactionCosts` | boolean | `false` | Show the cost of compactions and branch summaries. |
 | `notices.reasoningDrops` | boolean | `false` | Show a notice when a provider drops reasoning items from a request, such as OpenAI reasoning items after a prefix mismatch or Anthropic thinking blocks during recovery. |
-| `cacheWarming` | `"off" \| "streaming" \| "idle"` | `"idle"` | Keep eligible provider prompt caches warm during active runs and, with `"idle"`, for up to 30 minutes between runs. `"streaming"` warms only during active runs. Global setting only. |
+| `cacheWarming` | `"off" \| "streaming" \| "idle"` | `"idle"` | Keep eligible provider prompt caches warm during active runs and, with `"idle"`, for up to 15 minutes between runs. `"streaming"` warms only during active runs. Global setting only. |
+| `cacheWarmingMaxIdleMs` | number | `900000` (15m) | Maximum duration in milliseconds to keep warming a parked idle session after its last real turn (`0` stops on settle). Can also be overridden with `PI_CACHE_WARMING_MAX_IDLE_MS`. Global setting only. |
 
 Cache warming runs only when the model declares a cache lifetime and Pi estimates at least $0.05 in avoided cache-miss cost. Refresh usage counts toward session totals but does not enter model context. `/session` shows the next decision; extensions can override it with `cache_warming_decision`. See [Prompt Cache Lifetimes](models.md#prompt-cache-lifetimes).
 
