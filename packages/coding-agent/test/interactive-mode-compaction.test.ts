@@ -323,4 +323,61 @@ describe("InteractiveMode compaction events", () => {
 		expect(fakeThis.compactionQueuedMessages).toEqual([]);
 		expect(fakeThis.showError).not.toHaveBeenCalled();
 	});
+
+	test("Escape during compaction falls back to default compaction first, then aborts on second Escape", async () => {
+		let fallbackPending = true;
+		const fallbackToDefaultCompaction = vi.fn(() => {
+			if (!fallbackPending) return false;
+			fallbackPending = false;
+			return true;
+		});
+		const abortCompaction = vi.fn();
+		const setMessage = vi.fn();
+		const fakeThis = {
+			isInitialized: true,
+			footer: { invalidate: vi.fn() },
+			programStatus: { handleEvent: vi.fn() },
+			autoCompactionEscapeHandler: undefined as (() => void) | undefined,
+			defaultEditor: { onEscape: undefined as (() => void) | undefined },
+			editor: {},
+			activeStatusIndicator: { kind: "compaction" as const, setMessage },
+			session: {
+				thinkingLevel: "off",
+				fallbackToDefaultCompaction,
+				abortCompaction,
+			},
+			showStatusIndicator: vi.fn(),
+			setRepairStream: vi.fn(),
+			settingsManager: { getShowTerminalProgress: () => false },
+			ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
+		};
+
+		const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
+			this: typeof fakeThis,
+			event:
+				| { type: "compaction_start"; reason: "manual" | "threshold" | "overflow" }
+				| { type: "context_repair_progress"; stage: string; message: string },
+		) => Promise<void>;
+
+		await handleEvent.call(fakeThis, { type: "compaction_start", reason: "threshold" });
+		await handleEvent.call(fakeThis, {
+			type: "context_repair_progress",
+			stage: "seat",
+			message: "Relieving context",
+		});
+
+		expect(setMessage).toHaveBeenLastCalledWith(expect.stringContaining("for normal compaction"));
+
+		// First Escape interrupts the extension hook and switches to normal compaction.
+		fakeThis.defaultEditor.onEscape?.();
+		expect(fallbackToDefaultCompaction).toHaveBeenCalledTimes(1);
+		expect(abortCompaction).not.toHaveBeenCalled();
+		expect(fakeThis.setRepairStream).toHaveBeenLastCalledWith(undefined);
+		expect(setMessage).toHaveBeenLastCalledWith(expect.stringContaining("Switching to normal compaction..."));
+
+		// Second Escape cancels default compaction.
+		fakeThis.defaultEditor.onEscape?.();
+		expect(fallbackToDefaultCompaction).toHaveBeenCalledTimes(2);
+		expect(abortCompaction).toHaveBeenCalledTimes(1);
+	});
 });

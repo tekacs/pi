@@ -113,6 +113,7 @@ import {
 	type MessageStartEvent,
 	type MessageUpdateEvent,
 	type ReplacedSessionContext,
+	type SessionBeforeCompactEvent,
 	type SessionBeforeCompactResult,
 	type SessionBeforeTreeResult,
 	type SessionBoundaryDraft,
@@ -461,6 +462,7 @@ export class AgentSession {
 	// Compaction state
 	private _compactionAbortController: AbortController | undefined = undefined;
 	private _autoCompactionAbortController: AbortController | undefined = undefined;
+	private _compactionHookAbortController: AbortController | undefined = undefined;
 	private _overflowRecoveryAttempted = false;
 	private _effectiveContext?: {
 		tokens: number;
@@ -3123,6 +3125,38 @@ export class AgentSession {
 		return repairedMessages;
 	}
 
+	private async _emitSessionBeforeCompact(
+		event: Omit<SessionBeforeCompactEvent, "type" | "signal">,
+		compactionSignal: AbortSignal,
+	): Promise<{ result: SessionBeforeCompactResult | undefined; fallbackToDefault: boolean }> {
+		if (!this._extensionRunner.hasHandlers("session_before_compact")) {
+			return { result: undefined, fallbackToDefault: false };
+		}
+
+		const hookAbortController = new AbortController();
+		const onCompactionAbort = () => hookAbortController.abort(compactionSignal.reason);
+		if (compactionSignal.aborted) {
+			hookAbortController.abort(compactionSignal.reason);
+		} else {
+			compactionSignal.addEventListener("abort", onCompactionAbort, { once: true });
+		}
+		this._compactionHookAbortController = hookAbortController;
+		try {
+			const result = (await this._extensionRunner.emit({
+				type: "session_before_compact",
+				...event,
+				signal: hookAbortController.signal,
+			})) as SessionBeforeCompactResult | undefined;
+			const fallbackToDefault = hookAbortController.signal.aborted && !compactionSignal.aborted;
+			return { result: fallbackToDefault ? undefined : result, fallbackToDefault };
+		} finally {
+			compactionSignal.removeEventListener("abort", onCompactionAbort);
+			if (this._compactionHookAbortController === hookAbortController) {
+				this._compactionHookAbortController = undefined;
+			}
+		}
+	}
+
 	/**
 	 * Manually compact the session context.
 	 *
@@ -3140,7 +3174,8 @@ export class AgentSession {
 	 */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
 		await this.abort();
-		this._compactionAbortController = new AbortController();
+		const abortController = new AbortController();
+		this._compactionAbortController = abortController;
 		this._emit({ type: "compaction_start", reason: "manual" });
 		let fromExtension = false;
 		let cancelledByExtension = false;
@@ -3165,24 +3200,27 @@ export class AgentSession {
 				throw new Error("Nothing to compact (session too small)");
 			}
 
+			let effectivePreparation = preparation;
 			let extensionCompaction: CompactionResult | undefined;
 
-			if (this._extensionRunner.hasHandlers("session_before_compact")) {
-				const result = (await this._extensionRunner.emit({
-					type: "session_before_compact",
+			const { result, fallbackToDefault } = await this._emitSessionBeforeCompact(
+				{
 					preparation,
 					branchEntries: pathEntries,
 					customInstructions,
 					reason: "manual",
 					willRetry: false,
-					signal: this._compactionAbortController.signal,
-				})) as SessionBeforeCompactResult | undefined;
-
-				const returnedActions = [result?.cancel, result?.compaction, result?.contextRepair].filter(Boolean).length;
+				},
+				abortController.signal,
+			);
+			if (fallbackToDefault) {
+				effectivePreparation = prepareCompaction(this.sessionManager.getBranch(), settings) ?? preparation;
+			} else if (result) {
+				const returnedActions = [result.cancel, result.compaction, result.contextRepair].filter(Boolean).length;
 				if (returnedActions > 1) {
 					throw new Error("session_before_compact must return only one of cancel, compaction, or contextRepair");
 				}
-				if (result?.contextRepair) {
+				if (result.contextRepair) {
 					const repair = result.contextRepair;
 					if (repair.resolution === "suppressed") {
 						throw new Error("Manual context relief was suppressed");
@@ -3209,12 +3247,12 @@ export class AgentSession {
 					});
 					return repairedResult;
 				}
-				if (result?.cancel) {
+				if (result.cancel) {
 					cancelledByExtension = true;
 					throw new Error("Compaction cancelled");
 				}
 
-				if (result?.compaction) {
+				if (result.compaction) {
 					extensionCompaction = result.compaction;
 					fromExtension = true;
 				}
@@ -3236,10 +3274,10 @@ export class AgentSession {
 			} else {
 				// Shared default summary generator, also used by automatic compaction.
 				const result = await this._runDefaultCompaction(
-					preparation,
+					effectivePreparation,
 					model,
 					customInstructions,
-					this._compactionAbortController.signal,
+					abortController.signal,
 					"manual",
 				);
 				summary = result.summary;
@@ -3249,7 +3287,7 @@ export class AgentSession {
 				details = result.details;
 			}
 
-			if (this._compactionAbortController.signal.aborted) {
+			if (abortController.signal.aborted) {
 				throw new Error("Compaction cancelled");
 			}
 
@@ -3318,12 +3356,28 @@ export class AgentSession {
 	}
 
 	/**
+	 * Interrupt an in-flight `session_before_compact` extension hook (such as Posture context relief)
+	 * so compaction falls back to Pi's default summarization path instead of cancelling completely.
+	 *
+	 * @returns True if an extension hook was interrupted for fallback; false if no hook is running.
+	 */
+	fallbackToDefaultCompaction(): boolean {
+		const hookAbortController = this._compactionHookAbortController;
+		if (!hookAbortController || hookAbortController.signal.aborted) {
+			return false;
+		}
+		hookAbortController.abort(new Error("Falling back to default compaction"));
+		return true;
+	}
+
+	/**
 	 * Cancel in-progress compaction (manual or auto).
 	 */
 	abortCompaction(): void {
 		const abortingAutoCompaction = this._autoCompactionAbortController !== undefined;
 		this._compactionAbortController?.abort();
 		this._autoCompactionAbortController?.abort();
+		this._compactionHookAbortController?.abort();
 		if (abortingAutoCompaction && this._isAgentRunActive) {
 			this._agentRunAbortRequested = true;
 			this.agent.abort();
@@ -3551,29 +3605,32 @@ export class AgentSession {
 			this._emit({ type: "compaction_start", reason });
 			abortController.signal.throwIfAborted();
 
+			let effectivePreparation = preparation;
 			let extensionCompaction: CompactionResult | undefined;
 
-			if (this._extensionRunner.hasHandlers("session_before_compact")) {
-				const extensionResult = (await this._extensionRunner.emit({
-					type: "session_before_compact",
+			const { result: extensionResult, fallbackToDefault } = await this._emitSessionBeforeCompact(
+				{
 					preparation,
 					branchEntries: pathEntries,
 					customInstructions: undefined,
 					reason,
 					willRetry,
-					signal: abortController.signal,
-				})) as SessionBeforeCompactResult | undefined;
-
+				},
+				abortController.signal,
+			);
+			if (fallbackToDefault) {
+				effectivePreparation = prepareCompaction(this.sessionManager.getBranch(), settings) ?? preparation;
+			} else if (extensionResult) {
 				const returnedActions = [
-					extensionResult?.cancel,
-					extensionResult?.compaction,
-					extensionResult?.contextRepair,
+					extensionResult.cancel,
+					extensionResult.compaction,
+					extensionResult.contextRepair,
 				].filter(Boolean).length;
 				if (returnedActions > 1) {
 					throw new Error("session_before_compact must return only one of cancel, compaction, or contextRepair");
 				}
 
-				if (extensionResult?.contextRepair) {
+				if (extensionResult.contextRepair) {
 					const repair = extensionResult.contextRepair;
 					if (repair.resolution === "suppressed") {
 						this._emit({
@@ -3610,12 +3667,12 @@ export class AgentSession {
 					return willRetry || this.agent.hasQueuedMessages();
 				}
 
-				if (extensionResult?.cancel) {
+				if (extensionResult.cancel) {
 					cancelledByExtension = true;
 					throw new Error("Compaction cancelled");
 				}
 
-				if (extensionResult?.compaction) {
+				if (extensionResult.compaction) {
 					extensionCompaction = extensionResult.compaction;
 					fromExtension = true;
 				}
@@ -3638,7 +3695,7 @@ export class AgentSession {
 			} else {
 				// Shared default summary generator, also used by manual compaction.
 				const compactResult = await this._runDefaultCompaction(
-					preparation,
+					effectivePreparation,
 					model,
 					undefined,
 					abortController.signal,
@@ -3951,7 +4008,10 @@ export class AgentSession {
 				reportEffectiveContext: (usage) => this._reportEffectiveContext(usage),
 				materializeContext: (candidate, options) => this.materializeContext(candidate, options),
 				countContextTokens: (messages, options) => this.countContextTokens(messages, options),
-				reportContextRepair: (progress) => this._emit({ type: "context_repair_progress", ...progress }),
+				reportContextRepair: (progress) => {
+					if (this._compactionHookAbortController?.signal.aborted) return;
+					this._emit({ type: "context_repair_progress", ...progress });
+				},
 				compact: (options) => {
 					void (async () => {
 						try {

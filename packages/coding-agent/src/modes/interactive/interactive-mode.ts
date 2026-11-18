@@ -3999,6 +3999,16 @@ export class InteractiveMode {
 				// Keep editor active; submissions are queued during compaction.
 				this.autoCompactionEscapeHandler = this.defaultEditor.onEscape;
 				this.defaultEditor.onEscape = () => {
+					if (this.session.fallbackToDefaultCompaction()) {
+						this.setRepairStream(undefined);
+						if (this.activeStatusIndicator?.kind === "compaction") {
+							this.activeStatusIndicator.setMessage(
+								`Switching to normal compaction... (${keyText("app.interrupt")} to cancel)`,
+							);
+							this.ui.requestRender();
+						}
+						return;
+					}
 					this.session.abortCompaction();
 				};
 				const colorFn = isEmbeddedStatus(this.editor)
@@ -4014,7 +4024,9 @@ export class InteractiveMode {
 
 			case "context_repair_progress": {
 				if (this.activeStatusIndicator?.kind === "compaction") {
-					this.activeStatusIndicator.setMessage(`${event.message} (${keyText("app.interrupt")} to cancel)`);
+					this.activeStatusIndicator.setMessage(
+						`${event.message} (${keyText("app.interrupt")} for normal compaction)`,
+					);
 					this.setRepairStream(event.stream);
 				}
 				this.ui.requestRender();

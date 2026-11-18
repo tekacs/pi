@@ -1413,4 +1413,101 @@ describe("AgentSession compaction characterization", () => {
 			),
 		).toBe(false);
 	});
+
+	it("falls back to default compaction when fallbackToDefaultCompaction interrupts auto-compaction hook", async () => {
+		const progressStages: string[] = [];
+		let hookSignal: AbortSignal | undefined;
+		let markHookEntered = () => {};
+		const hookEntered = new Promise<void>((resolve) => {
+			markHookEntered = resolve;
+		});
+
+		const harness = await createHarness({
+			settings: { compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 0 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", async (event, ctx) => {
+						hookSignal = event.signal;
+						ctx.reportContextRepair?.({ stage: "counting", message: "Relieving context" });
+						markHookEntered();
+						await new Promise<void>((resolve) => {
+							event.signal.addEventListener("abort", () => resolve(), { once: true });
+						});
+						// Late progress during abort unwind must be suppressed.
+						ctx.reportContextRepair?.({ stage: "seat", message: "Should be suppressed" });
+						return { cancel: true };
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		seedCompactableSession(harness);
+		harness.setResponses([fauxAssistantMessage("## Goal\nFallback auto-compaction summary")]);
+		harness.session.subscribe((event) => {
+			if (event.type === "context_repair_progress") {
+				progressStages.push(event.stage);
+			}
+		});
+
+		const sessionInternals = harness.session as unknown as SessionWithCompactionInternals;
+		const compactionPromise = sessionInternals._runAutoCompaction("overflow", true);
+		await hookEntered;
+
+		expect(harness.session.fallbackToDefaultCompaction()).toBe(true);
+		expect(hookSignal?.aborted).toBe(true);
+		// Second call while hook is unwinding / default compaction runs returns false so Escape cancels.
+		expect(harness.session.fallbackToDefaultCompaction()).toBe(false);
+
+		const willRetry = await compactionPromise;
+		expect(willRetry).toBe(true);
+		expect(progressStages).toEqual(["counting"]);
+
+		const compactionEnd = harness.eventsOfType("compaction_end").at(-1);
+		expect(compactionEnd).toMatchObject({
+			reason: "overflow",
+			aborted: false,
+			willRetry: true,
+		});
+		expect(compactionEnd?.result?.summary).toContain("Fallback auto-compaction summary");
+		expect(harness.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(true);
+	});
+
+	it("falls back to default compaction when fallbackToDefaultCompaction interrupts manual/extension compact()", async () => {
+		let markHookEntered = () => {};
+		const hookEntered = new Promise<void>((resolve) => {
+			markHookEntered = resolve;
+		});
+
+		const harness = await createHarness({
+			settings: { compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 0 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", async (event) => {
+						markHookEntered();
+						await new Promise<void>((resolve) => {
+							event.signal.addEventListener("abort", () => resolve(), { once: true });
+						});
+						return { cancel: true };
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		seedCompactableSession(harness);
+		harness.setResponses([fauxAssistantMessage("## Goal\nFallback manual summary")]);
+
+		const compactionPromise = harness.session.compact();
+		await hookEntered;
+
+		expect(harness.session.fallbackToDefaultCompaction()).toBe(true);
+		const result = await compactionPromise;
+
+		expect(result.summary).toContain("Fallback manual summary");
+		expect(harness.eventsOfType("compaction_end").at(-1)).toMatchObject({
+			reason: "manual",
+			aborted: false,
+			willRetry: false,
+		});
+		expect(harness.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(true);
+	});
 });
