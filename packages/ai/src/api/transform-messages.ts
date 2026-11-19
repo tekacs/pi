@@ -120,6 +120,7 @@ export function transformMessages<TApi extends Api>(
 		// Assistant messages need transformation check
 		if (msg.role === "assistant") {
 			const assistantMsg = msg as AssistantMessage;
+			const isInterrupted = assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted";
 			const isSameModel =
 				assistantMsg.provider === model.provider &&
 				assistantMsg.api === model.api &&
@@ -127,6 +128,10 @@ export function transformMessages<TApi extends Api>(
 
 			const transformedContent = assistantMsg.content.flatMap((block) => {
 				if (block.type === "thinking") {
+					// Aborted/errored turns cannot safely replay reasoning blocks: OpenAI Responses
+					// rejects orphaned reasoning items (400 "reasoning without following item"), and
+					// Anthropic/Bedrock downgrade unsigned partial thinking into visible reply text.
+					if (isInterrupted) return [];
 					// Thinking from another model is dropped. Signatures and encrypted reasoning are
 					// only valid for the model that produced them, and sending readable thinking as
 					// plain text makes the new model treat it as part of the visible reply.
@@ -140,6 +145,16 @@ export function transformMessages<TApi extends Api>(
 
 				if (block.type === "text") {
 					const normalizedText = normalizeAssistantHistoryAnsi(block.text);
+					if (isInterrupted) {
+						// Preserve visible text that was shown to the user, stripping textSignature so
+						// providers replay it as standalone assistant text without pairing it to an
+						// incomplete server item or partial thoughtSignature.
+						if (normalizedText.trim() === "") return [];
+						return {
+							type: "text" as const,
+							text: normalizedText,
+						};
+					}
 					if (isSameModel) {
 						return normalizedText === block.text ? block : { ...block, text: normalizedText };
 					}
@@ -150,6 +165,9 @@ export function transformMessages<TApi extends Api>(
 				}
 
 				if (block.type === "toolCall") {
+					// Tool calls from error/aborted turns were never executed and may have truncated
+					// arguments or missing provider signatures.
+					if (isInterrupted) return [];
 					const toolCall = block as ToolCall;
 					let normalizedToolCall: ToolCall = toolCall;
 
@@ -217,13 +235,15 @@ export function transformMessages<TApi extends Api>(
 			// If we have pending orphaned tool calls from a previous assistant, insert synthetic results now
 			closePendingToolCalls();
 
-			// Skip errored/aborted assistant messages entirely.
-			// These are incomplete turns that shouldn't be replayed:
-			// - May have partial content (reasoning without message, incomplete tool calls)
-			// - Replaying them can cause API errors (e.g., OpenAI "reasoning without following item")
-			// - The model should retry from the last valid state
+			// Skip interrupted assistant turns only when no visible text survived sanitization
+			// (e.g. immediate aborts, 429/500 shells, reasoning-only aborts, or unexecuted tool calls).
+			// Turns that already streamed visible prose remain in history as plain text so later
+			// requests match what the user saw instead of re-answering earlier prompts.
 			const assistantMsg = msg as AssistantMessage;
-			if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
+			if (
+				(assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") &&
+				assistantMsg.content.length === 0
+			) {
 				continue;
 			}
 
