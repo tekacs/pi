@@ -40,7 +40,7 @@ describe("google-shared convertMessages — user turn coalescing", () => {
 		]);
 	});
 
-	it("coalesces a trailing user message into the preceding toolResult user turn", () => {
+	it("keeps a trailing user message separate from a preceding toolResult functionResponse turn", () => {
 		const model = makeModel();
 		const now = Date.now();
 		const context: Context = {
@@ -72,14 +72,18 @@ describe("google-shared convertMessages — user turn coalescing", () => {
 					timestamp: now + 2,
 				},
 				{ role: "user", content: "<EPHEMERAL_MESSAGE>file changed</EPHEMERAL_MESSAGE>", timestamp: now + 3 },
+				{ role: "user", content: "next prompt", timestamp: now + 4 },
 			],
 		};
 
 		const contents = convertMessages(model, normalizeContext(context));
-		expect(contents).toHaveLength(3);
-		expect(contents.map((c) => c.role)).toEqual(["user", "model", "user"]);
-		expect(contents[2]?.parts).toHaveLength(2);
+		expect(contents).toHaveLength(4);
+		expect(contents.map((c) => c.role)).toEqual(["user", "model", "user", "user"]);
+		expect(contents[2]?.parts).toHaveLength(1);
 		expect(contents[2]?.parts?.[0]?.functionResponse?.name).toBe("bash");
-		expect(contents[2]?.parts?.[1]?.text).toBe("<EPHEMERAL_MESSAGE>file changed</EPHEMERAL_MESSAGE>");
+		expect(contents[3]?.parts).toEqual([
+			{ text: "<EPHEMERAL_MESSAGE>file changed</EPHEMERAL_MESSAGE>" },
+			{ text: "next prompt" },
+		]);
 	});
 });

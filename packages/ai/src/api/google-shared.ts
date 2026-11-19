@@ -331,10 +331,11 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 							};
 						});
 			if (parts.length === 0) continue;
-			// Coalesce consecutive user turns (e.g. toolResult + injected system/ephemeral notices + user chat)
-			// into one role:"user" Content entry so Gemini sees strict user/model turn alternation.
+			// Coalesce consecutive non-toolResult user turns (e.g. grounding + system/ephemeral notices + user chat)
+			// into one role:"user" Content entry. Never merge text into a functionResponse turn: Vertex rejects
+			// mixed [functionResponse, text] user turns with 400 "Requests ending with a model turn are not supported."
 			const lastContent = contents[contents.length - 1];
-			if (lastContent?.role === "user" && lastContent.parts) {
+			if (lastContent?.role === "user" && lastContent.parts && !lastContent.parts.some((p) => p.functionResponse)) {
 				lastContent.parts.push(...parts);
 			} else {
 				contents.push({
