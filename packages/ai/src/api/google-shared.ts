@@ -316,25 +316,27 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 
 	for (const msg of transformedMessages) {
 		if (msg.role === "user") {
-			if (typeof msg.content === "string") {
-				contents.push({
-					role: "user",
-					parts: [{ text: sanitizeGoogleHistoryText(msg.content) }],
-				});
+			const parts: Part[] =
+				typeof msg.content === "string"
+					? [{ text: sanitizeGoogleHistoryText(msg.content) }]
+					: msg.content.map((item) => {
+							if (item.type === "text") {
+								return { text: sanitizeGoogleHistoryText(item.text) };
+							}
+							return {
+								inlineData: {
+									mimeType: item.mimeType,
+									data: item.data,
+								},
+							};
+						});
+			if (parts.length === 0) continue;
+			// Coalesce consecutive user turns (e.g. toolResult + injected system/ephemeral notices + user chat)
+			// into one role:"user" Content entry so Gemini sees strict user/model turn alternation.
+			const lastContent = contents[contents.length - 1];
+			if (lastContent?.role === "user" && lastContent.parts) {
+				lastContent.parts.push(...parts);
 			} else {
-				const parts: Part[] = msg.content.map((item) => {
-					if (item.type === "text") {
-						return { text: sanitizeGoogleHistoryText(item.text) };
-					} else {
-						return {
-							inlineData: {
-								mimeType: item.mimeType,
-								data: item.data,
-							},
-						};
-					}
-				});
-				if (parts.length === 0) continue;
 				contents.push({
 					role: "user",
 					parts,
