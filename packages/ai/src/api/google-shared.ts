@@ -360,17 +360,17 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 						...(thoughtSignature && { thoughtSignature }),
 					});
 				} else if (block.type === "thinking") {
-					// Only keep as thinking block if same provider AND same model
-					// Otherwise convert to plain text (no tags to avoid model mimicking them)
+					// Strip historical thought-summary text on same-provider/same-model turns (matching
+					// gemini-cli's stripThoughts) so prior turns do not replay stale reasoning prose.
+					// Keep an empty thought part only when the thinking block itself carries a valid
+					// thoughtSignature that Gemini requires echoed back.
 					if (isSameProviderAndModel) {
 						const thoughtSignature = resolveThoughtSignature(isSameProviderAndModel, block.thinkingSignature);
-						// Same rule as text blocks: an empty thinking block is dropped only when it
-						// carries no signature (mirrors the anthropic converter's handling).
-						if ((!block.thinking || block.thinking.trim() === "") && !thoughtSignature) continue;
+						if (!thoughtSignature) continue;
 						parts.push({
 							thought: true,
-							text: sanitizeGoogleHistoryText(block.thinking),
-							...(thoughtSignature && { thoughtSignature }),
+							text: "",
+							thoughtSignature,
 						});
 					} else {
 						// Cross-provider/model: the signature is unusable, empty blocks stay dropped.

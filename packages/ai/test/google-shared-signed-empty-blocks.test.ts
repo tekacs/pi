@@ -56,6 +56,41 @@ function makeContext(
 }
 
 describe("google-shared convertMessages — signed empty blocks", () => {
+	it("strips unsigned historical thinking summary text while keeping signed thought parts empty", () => {
+		const model = makeModel("gemini-4-neon");
+		const contents = convertMessages(
+			model,
+			normalizeContext(
+				makeContext(model, [
+					{ type: "thinking", thinking: "Stale reasoning summary text" },
+					{
+						type: "toolCall",
+						id: "call_1",
+						name: "bash",
+						arguments: { command: "ls" },
+						thoughtSignature: VALID_SIG,
+					},
+				]),
+			),
+		);
+		const modelTurn = contents.find((c) => c.role === "model");
+		expect(modelTurn?.parts).toHaveLength(1);
+		expect(modelTurn?.parts?.[0]?.functionCall?.name).toBe("bash");
+		expect(modelTurn?.parts?.[0]?.thoughtSignature).toBe(VALID_SIG);
+
+		const signedContents = convertMessages(
+			model,
+			normalizeContext(
+				makeContext(model, [
+					{ type: "thinking", thinking: "Stale reasoning summary text", thinkingSignature: VALID_SIG },
+					{ type: "toolCall", id: "call_1", name: "bash", arguments: { command: "ls" } },
+				]),
+			),
+		);
+		const signedTurn = signedContents.find((c) => c.role === "model");
+		expect(signedTurn?.parts?.[0]).toEqual({ thought: true, text: "", thoughtSignature: VALID_SIG });
+	});
+
 	it("keeps a signed empty thinking block so its signature is echoed back", () => {
 		const model = makeModel();
 		const contents = convertMessages(
