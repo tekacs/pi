@@ -309,13 +309,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			const sessionId = options?.cacheRetention === "none" ? undefined : options?.sessionId;
 			const cacheKey =
 				options?.cacheRetention === "none" ? undefined : clampOpenAIPromptCacheKey(options?.cacheKey ?? sessionId);
-			let body = buildRequestBody(
-				model,
-				normalizedContext,
-				options,
-				cacheKey,
-				grammarToolInputProperties,
-			);
+			let body = buildRequestBody(model, normalizedContext, options, cacheKey, grammarToolInputProperties);
 			const nextBody = await options?.onPayload?.(body, model);
 			if (nextBody !== undefined) {
 				body = nextBody as RequestBody;

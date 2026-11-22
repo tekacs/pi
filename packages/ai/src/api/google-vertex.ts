@@ -126,7 +126,14 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 			const sessionAffinityId = resolveSessionAffinityId(options);
 			// Create the client using either a Vertex API key, if provided, or ADC with project and location
 			const client = apiKey
-				? createClientWithApiKey(model, apiKey, options?.headers, options?.identity, options?.fetch, sessionAffinityId)
+				? createClientWithApiKey(
+						model,
+						apiKey,
+						options?.headers,
+						options?.identity,
+						options?.fetch,
+						sessionAffinityId,
+					)
 				: createClient(
 						model,
 						resolveProject(options),

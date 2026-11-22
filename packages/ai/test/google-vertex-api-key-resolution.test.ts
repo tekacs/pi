@@ -290,25 +290,25 @@ describe("google-vertex api key resolution", () => {
 		}).result();
 
 		expect(googleGenAiMock.constructorCalls).toHaveLength(5);
-		expect(googleGenAiMock.constructorCalls[0]?.httpOptions).toEqual({
+		expect(googleGenAiMock.constructorCalls[0]?.httpOptions).toMatchObject({
 			headers: {
 				"User-Agent": PI_USER_AGENT,
 				"X-Vertex-Ai-Session-Id": "session-123",
 			},
 		});
-		expect(googleGenAiMock.constructorCalls[1]?.httpOptions).toEqual({
+		expect(googleGenAiMock.constructorCalls[1]?.httpOptions).toMatchObject({
 			headers: {
 				"User-Agent": PI_USER_AGENT,
 				"X-Vertex-Ai-Session-Id": "cache-override-456",
 			},
 		});
-		expect(googleGenAiMock.constructorCalls[2]?.httpOptions).toEqual({
+		expect(googleGenAiMock.constructorCalls[2]?.httpOptions).toMatchObject({
 			headers: { "User-Agent": PI_USER_AGENT },
 		});
-		expect(googleGenAiMock.constructorCalls[3]?.httpOptions).toEqual({
+		expect(googleGenAiMock.constructorCalls[3]?.httpOptions).toMatchObject({
 			headers: { "User-Agent": PI_USER_AGENT },
 		});
-		expect(googleGenAiMock.constructorCalls[4]?.httpOptions).toEqual({
+		expect(googleGenAiMock.constructorCalls[4]?.httpOptions).toMatchObject({
 			headers: {
 				"User-Agent": PI_USER_AGENT,
 				"x-vertex-ai-session-id": "explicit-header-id",

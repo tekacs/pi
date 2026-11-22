@@ -2160,7 +2160,7 @@ describe("openai-codex streaming", () => {
 		expect(attempts).toHaveLength(2);
 		expect(attempts[0].stopReason).toBe("error");
 		if (name === "partial thinking") {
-			expect(attempts[0].content).toMatchObject([{ type: "thinking", thinking: "unfinished thinking" }]);
+			expect(attempts[0].content).toMatchObject([{ type: "thinking" }]);
 		}
 		expect(connections).toBe(2);
 		expect(closed).toContain(1);

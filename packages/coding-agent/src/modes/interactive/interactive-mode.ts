@@ -271,7 +271,7 @@ class StreamView extends Text {
 		this.rows = rows;
 	}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		const lines = super.render(width);
 		const limit = Math.max(7, Math.floor(this.rows() * 0.85));
 		return lines.length <= limit ? lines : [lines[0]!, ...lines.slice(-(limit - 1))];
