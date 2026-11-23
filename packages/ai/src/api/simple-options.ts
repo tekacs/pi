@@ -11,6 +11,7 @@ import type {
 	TranscriptContext,
 } from "../types.ts";
 import { estimateContextTokens } from "../utils/estimate.ts";
+import { collapseSystemMessages } from "../utils/transcript.ts";
 
 const CONTEXT_SAFETY_TOKENS = 4096;
 // OpenRouter counts the input with its own tokenizer and rejects input + max_tokens above the
@@ -22,10 +23,52 @@ const CONTEXT_SAFETY_RATIO = 0.15;
 const MIN_OUTPUT_WITH_RATIO_MARGIN = 32768;
 const MIN_MAX_TOKENS = 1;
 
+function supportsMidConvoSystemMessages(model: Model<Api>): boolean {
+	switch (model.api) {
+		case "anthropic-messages":
+		case "openai-completions":
+		case "openai-responses":
+		case "azure-openai-responses":
+		case "openai-codex-responses":
+		case "mistral-conversations": {
+			const compat = (
+				model as Model<
+					| "anthropic-messages"
+					| "openai-completions"
+					| "openai-responses"
+					| "azure-openai-responses"
+					| "openai-codex-responses"
+					| "mistral-conversations"
+				>
+			).compat;
+			return compat?.supportsMidConvoSystemMessages === true;
+		}
+		default:
+			return false;
+	}
+}
+
+function resolveContextForEstimate(model: Model<Api>, context: TranscriptContext): TranscriptContext {
+	if (supportsMidConvoSystemMessages(model)) return context;
+	const collapsed = collapseSystemMessages(context);
+	const head = collapsed.messages[0];
+	if (!head || head.role !== "system") return collapsed;
+	let latestSystemTimestamp = head.timestamp;
+	for (const message of context.messages) {
+		if (message.role === "system" && message.timestamp > latestSystemTimestamp) {
+			latestSystemTimestamp = message.timestamp;
+		}
+	}
+	if (latestSystemTimestamp === head.timestamp) return collapsed;
+	return {
+		messages: [{ ...head, timestamp: latestSystemTimestamp }, ...collapsed.messages.slice(1)],
+	} as TranscriptContext;
+}
+
 /** Fit maxTokens into the context window, leaving room for the input being counted higher than estimated. */
 export function clampMaxTokensToContext(model: Model<Api>, context: TranscriptContext, maxTokens: number): number {
 	if (model.contextWindow <= 0) return Math.max(MIN_MAX_TOKENS, maxTokens);
-	const input = estimateContextTokens(context).tokens;
+	const input = estimateContextTokens(resolveContextForEstimate(model, context)).tokens;
 	const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(input * CONTEXT_SAFETY_RATIO));
 	let room = model.contextWindow - input - margin;
 	if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {
