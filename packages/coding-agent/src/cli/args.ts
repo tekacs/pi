@@ -6,7 +6,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import chalk from "chalk";
 import { APP_NAME, CONFIG_DIR_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR } from "../config.ts";
 import type { ExtensionFlag } from "../core/extensions/types.ts";
-import { getToolListError, type TuiMode } from "../core/settings-manager.ts";
+import { getToolListError, isToolModifier, type TuiMode } from "../core/settings-manager.ts";
 
 export type Mode = "text" | "json" | "rpc";
 
@@ -32,6 +32,7 @@ export interface Args {
 	tools?: string[];
 	excludeTools?: string[];
 	noTools?: boolean;
+	codemodeOnly?: boolean;
 	noBuiltinTools?: boolean;
 	extensions?: string[];
 	noExtensions?: boolean;
@@ -145,6 +146,8 @@ export function parseArgs(args: string[]): Args {
 				.split(",")
 				.map((s) => s.trim())
 				.filter((pattern) => pattern.length > 0);
+		} else if (arg === "--codemode-only") {
+			result.codemodeOnly = true;
 		} else if (arg === "--no-tools" || arg === "-nt") {
 			result.noTools = true;
 		} else if (arg === "--no-builtin-tools" || arg === "-nbt") {
@@ -269,6 +272,15 @@ export function parseArgs(args: string[]): Args {
 		}
 	}
 
+	if (result.codemodeOnly) {
+		const tools = result.tools ?? ["+codemode"];
+		if (tools.includes("-codemode")) {
+			result.diagnostics.push({ type: "error", message: "--codemode-only conflicts with --tools -codemode" });
+		} else {
+			const entry = tools.some(isToolModifier) ? "+codemode" : "codemode";
+			result.tools = tools.includes(entry) ? tools : [...tools, entry];
+		}
+	}
 	return result;
 }
 
@@ -319,6 +331,7 @@ ${chalk.bold("Options:")}
                                  Supports globs (anthropic/*, *sonnet*) and fuzzy matching
   --no-tools, -nt                Disable all tools by default (built-in and extension)
   --no-builtin-tools, -nbt       Disable built-in tools by default but keep extension/custom tools enabled
+  --codemode-only                Enable codemode and hide other active tools from direct model calls
   --tools, -t <tools>            Comma-separated allowlist of tool names or patterns (*) to enable
                                  Keeps MCP tools unless an entry starts with mcp__
                                  Only +name/-name entries add to or remove from the defaults

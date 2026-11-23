@@ -177,6 +177,8 @@ pi --tools +codemode
 
 Codemode is useful without MCP: scripts can run several tool calls in parallel, filter large output before it reaches the model, call decision models such as TypeSafe's Jev through `models.classify()` (see [Use decision models](models.md#use-decision-models)), and generate images through `models.generateImages()` (see [Use image models](models.md#use-image-models)).
 
+To enable codemode and hide the other active tools from the model for this invocation, use `pi --codemode-only`. No settings change is needed. Combine it with `--tools` or `--exclude-tools` to control which tools scripts can call.
+
 ### How codemode works
 
 Scripts run in a QuickJS sandbox and reach the other tools through `tools.<name>(args)`. [Codemode](codemode.md) describes the script API, how tools are listed and found, the `store()` and `models` globals, and the limits.

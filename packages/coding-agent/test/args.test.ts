@@ -467,6 +467,17 @@ describe("parseArgs", () => {
 			expect(result.noBuiltinTools).toBe(true);
 		});
 
+		test("codemode-only preserves the selected tools regardless of argument order", () => {
+			expect(parseArgs(["--codemode-only", "prompt"])).toMatchObject({
+				codemodeOnly: true,
+				tools: ["+codemode"],
+				messages: ["prompt"],
+			});
+			expect(parseArgs(["--codemode-only", "--tools", "read"]).tools).toEqual(["read", "codemode"]);
+			expect(parseArgs(["--tools", "-write", "--codemode-only"]).tools).toEqual(["-write", "+codemode"]);
+			expect(parseArgs(["--tools", "-codemode", "--codemode-only"]).diagnostics[0].type).toBe("error");
+		});
+
 		test("parses --tools flag", () => {
 			const result = parseArgs(["--tools", "read,bash"]);
 			expect(result.tools).toEqual(["read", "bash"]);
