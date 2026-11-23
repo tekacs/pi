@@ -37,13 +37,17 @@ import {
 	formatGooglePromptBlockError,
 	getDisabledGoogleThinkingConfig,
 	getGoogleBudget,
+	hasVisibleAssistantText,
+	isRecoverablePostTextToolFinishReason,
 	isThinkingPart,
 	mapStopReason,
 	resolveGoogleFunctionCallingMode,
 	resolveGoogleThinkingLevel,
 	retainThoughtSignature,
 	retryGoogleRequest,
+	stripAssistantTurnSignatures,
 	supportsGoogleStrictToolSampling,
+	suppressesPostTextToolCalls,
 	toGoogleSdkThinkingLevel,
 	toGoogleThinkingLevel,
 	usesGoogleThinkingLevel,
@@ -144,6 +148,8 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 				}
 				currentBlock = null;
 			};
+			const suppressPostTextTools = suppressesPostTextToolCalls(model.id);
+			let suppressedPostTextContinuation = false;
 			for await (const chunk of googleStream) {
 				await options?.onProviderStreamEvent?.(chunk, model);
 				receivedChunkCount++;
@@ -154,7 +160,7 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 				// used to identify each response. Keep the first non-empty one from the stream.
 				output.responseId ||= chunk.responseId;
 				const candidate = chunk.candidates?.[0];
-				if (candidate?.content?.parts) {
+				if (candidate?.content?.parts && !suppressedPostTextContinuation) {
 					for (const part of candidate.content.parts) {
 						if (part.text !== undefined) {
 							const isThinking = isThinkingPart(part);
@@ -207,6 +213,11 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 
 						if (part.functionCall) {
 							closeCurrentBlock();
+							if (suppressPostTextTools && hasVisibleAssistantText(output.content)) {
+								suppressedPostTextContinuation = true;
+								stripAssistantTurnSignatures(output.content);
+								break;
+							}
 
 							// Generate unique ID if not provided or if it's a duplicate
 							const providedId = part.functionCall.id;
@@ -239,9 +250,27 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 
 				if (candidate?.finishReason) {
 					output.rawStopReason = candidate.finishReason;
-					output.stopReason = mapStopReason(candidate.finishReason);
-					if (output.content.some((b) => b.type === "toolCall") && output.stopReason === "stop") {
-						output.stopReason = "toolUse";
+					if (suppressPostTextTools && isRecoverablePostTextToolFinishReason(candidate.finishReason)) {
+						closeCurrentBlock();
+					}
+					const mapped = mapStopReason(candidate.finishReason);
+					if (
+						(suppressedPostTextContinuation &&
+							(mapped === "stop" ||
+								mapped === "length" ||
+								isRecoverablePostTextToolFinishReason(candidate.finishReason))) ||
+						(suppressPostTextTools &&
+							isRecoverablePostTextToolFinishReason(candidate.finishReason) &&
+							hasVisibleAssistantText(output.content) &&
+							!output.content.some((b) => b.type === "toolCall"))
+					) {
+						stripAssistantTurnSignatures(output.content);
+						output.stopReason = "stop";
+					} else {
+						output.stopReason = mapped;
+						if (output.content.some((b) => b.type === "toolCall") && output.stopReason === "stop") {
+							output.stopReason = "toolUse";
+						}
 					}
 				}
 

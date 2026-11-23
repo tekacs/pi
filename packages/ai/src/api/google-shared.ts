@@ -17,6 +17,7 @@ import {
 import { clampThinkingLevel } from "../models.ts";
 import type {
 	Api,
+	AssistantMessage,
 	ImageContent,
 	Model,
 	StopReason,
@@ -586,6 +587,33 @@ export function convertTools(
 export function supportsGoogleStrictToolSampling<T extends GoogleApiType>(model: Model<T>): boolean {
 	const majorVersion = getGeminiMajorVersion(model.id);
 	return model.compat?.supportsStrictMode ?? (majorVersion !== undefined && majorVersion >= 3);
+}
+
+/**
+ * Gemini 4 Neon puts legitimate pre-tool reasoning inside `thought: true` blocks
+ * (`[thinking, toolCall, ...]`), and only emits `functionCall` (or `MALFORMED_FUNCTION_CALL`)
+ * after non-empty visible `text` when it misses `<end_of_turn>` at the end of a reply.
+ */
+export function suppressesPostTextToolCalls(modelId: string): boolean {
+	return modelId.toLowerCase().includes("gemini-4-neon");
+}
+
+export function hasVisibleAssistantText(content: AssistantMessage["content"]): boolean {
+	return content.some((block) => block.type === "text" && block.text.trim().length > 0);
+}
+
+export function stripAssistantTurnSignatures(content: AssistantMessage["content"]): void {
+	for (const block of content) {
+		if (block.type === "text") {
+			delete block.textSignature;
+		} else if (block.type === "thinking") {
+			delete block.thinkingSignature;
+		}
+	}
+}
+
+export function isRecoverablePostTextToolFinishReason(reason: FinishReason): boolean {
+	return reason === FinishReason.MALFORMED_FUNCTION_CALL || reason === FinishReason.UNEXPECTED_TOOL_CALL;
 }
 
 /** Map tool choice string to Gemini FunctionCallingConfigMode. */
