@@ -225,8 +225,23 @@ function readDirective(value: unknown, timestamp: string): ResolvedDirective | u
 	};
 }
 
+const readFrameCache = new WeakMap<
+	SessionEntry,
+	{ data: unknown; timestamp: string; frame: ResolvedFrame | undefined }
+>();
+
 function readFrame(entry: SessionEntry): ResolvedFrame | undefined {
 	if (!isProjectionEntry(entry) || typeof entry.data !== "object" || entry.data === null) return undefined;
+	const cached = readFrameCache.get(entry);
+	if (cached && cached.data === entry.data && cached.timestamp === entry.timestamp) {
+		return cached.frame;
+	}
+	const frame = parseFrame(entry);
+	readFrameCache.set(entry, { data: entry.data, timestamp: entry.timestamp, frame });
+	return frame;
+}
+
+function parseFrame(entry: CustomEntry<ContextProjectionData>): ResolvedFrame | undefined {
 	const data = entry.data as Partial<ContextProjectionData>;
 
 	if ("version" in data) {

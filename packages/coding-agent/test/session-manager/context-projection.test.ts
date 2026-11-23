@@ -3,11 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
 	buildContextEntries,
 	buildSessionContext,
+	buildSessionProjection,
 	type ContextProjection,
 	type ContextProjectionFrame,
 	type CustomEntry,
 	PROJECTION_TYPE,
 	type SessionEntry,
+	SessionManager,
 	type SessionMessageEntry,
 	sessionEntryToContextMessages,
 } from "../../src/core/session-manager.ts";
@@ -581,5 +583,81 @@ describe("with projections", () => {
 
 		expect(buildContextEntries(entries).map((entry) => entry.id)).toEqual(["1", "2"]);
 		expect(buildContextEntries(entries, "2").map((entry) => entry.id)).toEqual(["1", "2"]);
+	});
+
+	it("keeps SessionManager cached context entries and projection identical across appends, edits, projections, and branching", () => {
+		const sm = SessionManager.inMemory();
+		const assertMatchesStandalone = () => {
+			const raw = sm.getEntries();
+			const leaf = sm.getLeafId();
+			expect(sm.buildContextEntries()).toEqual(buildContextEntries(raw, leaf));
+			expect(sm.buildSessionProjection()).toEqual(buildSessionProjection(raw, leaf));
+		};
+
+		const u1 = sm.appendMessage({ role: "user", content: "first", timestamp: 1 });
+		assertMatchesStandalone();
+
+		// Mutating returned arrays must not poison the cache.
+		sm.buildContextEntries().push(msg("fake", null, "user", "poison"));
+		sm.buildSessionProjection().messages.push({ role: "user", content: "poison", timestamp: 2 });
+		assertMatchesStandalone();
+
+		sm.appendThinkingLevelChange("high");
+		sm.appendModelChange("anthropic", "claude-1");
+		const a1 = sm.appendMessage({
+			role: "assistant",
+			content: [{ type: "text", text: "reply-1" }],
+			api: "anthropic-messages",
+			provider: "anthropic",
+			model: "claude-2",
+			usage: {
+				input: 10,
+				output: 5,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 15,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "stop",
+			timestamp: 2,
+		});
+		assertMatchesStandalone();
+
+		sm.appendCustomEntry(PROJECTION_TYPE, {
+			version: 2,
+			key: "test:cache",
+			generation: 1,
+			fingerprint: "fp-1",
+			directives: [
+				{
+					key: "fold-1",
+					sourceEntryIds: [u1],
+					replacement: { customType: "summary", content: "folded", display: true },
+				},
+			],
+		});
+		assertMatchesStandalone();
+
+		const u2 = sm.appendMessage({ role: "user", content: "second", timestamp: 3 });
+		sm.appendCustomMessageEntry("note", "aside", false);
+		assertMatchesStandalone();
+
+		sm.appendContextEdit(u2, { content: "edited second" });
+		assertMatchesStandalone();
+
+		sm.appendCompaction("compacted", u2, 100);
+		assertMatchesStandalone();
+
+		sm.appendMessage({ role: "user", content: "after compaction", timestamp: 4 });
+		assertMatchesStandalone();
+
+		sm.branch(a1);
+		assertMatchesStandalone();
+
+		sm.branchWithSummary(u1, "branched away");
+		assertMatchesStandalone();
+
+		sm.resetLeaf();
+		assertMatchesStandalone();
 	});
 });

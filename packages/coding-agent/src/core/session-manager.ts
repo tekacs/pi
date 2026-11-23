@@ -33,7 +33,7 @@ import { createInterface } from "readline";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
-import { applyContextProjections, getLatestChangedProjectionIndex } from "./context-projection.ts";
+import { applyContextProjections, getLatestChangedProjectionIndex, isProjectionEntry } from "./context-projection.ts";
 import {
 	type BashExecutionMessage,
 	type CustomMessage,
@@ -492,21 +492,7 @@ export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage
 	return [];
 }
 
-/**
- * Build the active, compaction-aware session entry list.
- *
- * This follows the current leaf path. If the path contains compaction entries,
- * the latest compaction is represented by the compaction entry itself, followed
- * by the kept entries starting at firstKeptEntryId and all entries after the
- * compaction entry. Older summarized entries are omitted. Active append-only
- * projection metadata then replaces arbitrary source-entry sets in that result.
- */
-export function buildContextEntries(
-	entries: SessionEntry[],
-	leafId?: string | null,
-	byId?: Map<string, SessionEntry>,
-): SessionEntry[] {
-	const path = buildSessionPath(entries, leafId, byId);
+function buildContextEntriesFromPath(path: SessionEntry[]): SessionEntry[] {
 	let compaction: CompactionEntry | null = null;
 
 	for (const entry of path) {
@@ -542,6 +528,23 @@ export function buildContextEntries(
 }
 
 /**
+ * Build the active, compaction-aware session entry list.
+ *
+ * This follows the current leaf path. If the path contains compaction entries,
+ * the latest compaction is represented by the compaction entry itself, followed
+ * by the kept entries starting at firstKeptEntryId and all entries after the
+ * compaction entry. Older summarized entries are omitted. Active append-only
+ * projection metadata then replaces arbitrary source-entry sets in that result.
+ */
+export function buildContextEntries(
+	entries: SessionEntry[],
+	leafId?: string | null,
+	byId?: Map<string, SessionEntry>,
+): SessionEntry[] {
+	return buildContextEntriesFromPath(buildSessionPath(entries, leafId, byId));
+}
+
+/**
  * Build the session context from entries using tree traversal.
  * If leafId is provided, walks from that entry to root.
  * Handles compaction and branch summaries along the path.
@@ -570,15 +573,11 @@ export function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry 
 	});
 }
 
-/** Build provenance-preserving, compaction-aware model context. */
-export function buildSessionProjection(
-	entries: SessionEntry[],
-	leafId?: string | null,
-	byId?: Map<string, SessionEntry>,
+function buildSessionProjectionFromPath(
+	path: SessionEntry[],
+	contextEntries: SessionEntry[] = buildContextEntriesFromPath(path),
 ): SessionProjection {
-	const path = buildSessionPath(entries, leafId, byId);
 	const { thinkingLevel, model } = getSessionContextSettings(path);
-	const contextEntries = buildContextEntries(entries, leafId, byId);
 	const edits = new Map<string, ContextEditEntry>();
 	for (const entry of contextEntries) {
 		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
@@ -626,6 +625,16 @@ export function buildSessionProjection(
 		thinkingLevel,
 		model,
 	};
+}
+
+/** Build provenance-preserving, compaction-aware model context. */
+export function buildSessionProjection(
+	entries: SessionEntry[],
+	leafId?: string | null,
+	byId?: Map<string, SessionEntry>,
+): SessionProjection {
+	const path = buildSessionPath(entries, leafId, byId);
+	return buildSessionProjectionFromPath(path);
 }
 
 /** Build the finalized model context from the canonical session projection. */
@@ -1068,6 +1077,14 @@ export class SessionManager {
 	private labelsById: Map<string, string> = new Map();
 	private labelTimestampsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
+	private _projectionCache:
+		| {
+				leafId: string | null;
+				branch: SessionEntry[];
+				contextEntries: SessionEntry[];
+				projection: SessionProjection | undefined;
+		  }
+		| undefined;
 
 	private constructor(
 		cwd: string,
@@ -1145,6 +1162,7 @@ export class SessionManager {
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
 		this.leafId = null;
+		this._projectionCache = undefined;
 		this.flushed = false;
 		this.writeError = undefined;
 
@@ -1179,6 +1197,7 @@ export class SessionManager {
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
 		this.leafId = null;
+		this._projectionCache = undefined;
 		for (const entry of this.fileEntries) {
 			if (entry.type === "session") continue;
 			this.byId.set(entry.id, entry);
@@ -1297,6 +1316,33 @@ export class SessionManager {
 		}
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
+		const cache = this._projectionCache;
+		if (cache) {
+			if (
+				entry.parentId === cache.leafId &&
+				entry.type !== "compaction" &&
+				entry.type !== "context_edit" &&
+				!isProjectionEntry(entry)
+			) {
+				cache.leafId = entry.id;
+				cache.branch.push(entry);
+				cache.contextEntries.push(entry);
+				if (cache.projection) {
+					const messages = projectContextEntry(entry, undefined);
+					cache.projection.entries.push({ sourceEntry: entry, messages });
+					if (messages.length > 0) cache.projection.messages.push(...messages);
+					if (entry.type === "thinking_level_change") {
+						cache.projection.thinkingLevel = entry.thinkingLevel;
+					} else if (entry.type === "model_change") {
+						cache.projection.model = { provider: entry.provider, modelId: entry.modelId };
+					} else if (entry.type === "message" && entry.message.role === "assistant") {
+						cache.projection.model = { provider: entry.message.provider, modelId: entry.message.model };
+					}
+				}
+			} else {
+				this._projectionCache = undefined;
+			}
+		}
 	}
 
 	/** Append a message as child of current leaf, then advance leaf. Returns entry id.
@@ -1574,14 +1620,8 @@ export class SessionManager {
 		return entry.id;
 	}
 
-	/**
-	 * Walk from entry to root, returning all entries in path order.
-	 * Includes all entry types (messages, compaction, model changes, etc.).
-	 * Use buildSessionContext() to get the resolved messages for the LLM.
-	 */
-	getBranch(fromId?: string): SessionEntry[] {
+	private _computeBranch(startId: string | null): SessionEntry[] {
 		const path: SessionEntry[] = [];
-		const startId = fromId ?? this.leafId;
 		let current = startId ? this.byId.get(startId) : undefined;
 		while (current) {
 			path.push(current);
@@ -1591,12 +1631,39 @@ export class SessionManager {
 		return path;
 	}
 
+	private _ensureContextCache(): NonNullable<SessionManager["_projectionCache"]> {
+		if (this._projectionCache && this._projectionCache.leafId === this.leafId) {
+			return this._projectionCache;
+		}
+		const branch = this._computeBranch(this.leafId);
+		const contextEntries = buildContextEntriesFromPath(branch);
+		this._projectionCache = {
+			leafId: this.leafId,
+			branch,
+			contextEntries: contextEntries === branch ? branch.slice() : contextEntries,
+			projection: undefined,
+		};
+		return this._projectionCache;
+	}
+
+	/**
+	 * Walk from entry to root, returning all entries in path order.
+	 * Includes all entry types (messages, compaction, model changes, etc.).
+	 * Use buildSessionContext() to get the resolved messages for the LLM.
+	 */
+	getBranch(fromId?: string): SessionEntry[] {
+		if (fromId === undefined && this._projectionCache && this._projectionCache.leafId === this.leafId) {
+			return this._projectionCache.branch.slice();
+		}
+		return this._computeBranch(fromId ?? this.leafId);
+	}
+
 	/**
 	 * Build the active, compaction-aware entry list for context/rendering.
 	 * Uses tree traversal from current leaf.
 	 */
 	buildContextEntries(): SessionEntry[] {
-		return buildContextEntries(this.getEntries(), this.leafId, this.byId);
+		return this._ensureContextCache().contextEntries.slice();
 	}
 
 	/**
@@ -1604,7 +1671,14 @@ export class SessionManager {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildSessionProjection(): SessionProjection {
-		return buildSessionProjection(this.getEntries(), this.leafId, this.byId);
+		const cache = this._ensureContextCache();
+		cache.projection ??= buildSessionProjectionFromPath(cache.branch, cache.contextEntries);
+		return {
+			entries: cache.projection.entries.slice(),
+			messages: cache.projection.messages.slice(),
+			thinkingLevel: cache.projection.thinkingLevel,
+			model: cache.projection.model ? { ...cache.projection.model } : null,
+		};
 	}
 
 	buildSessionContext(): SessionContext {
@@ -1693,6 +1767,7 @@ export class SessionManager {
 		if (!this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
+		if (this.leafId !== branchFromId) this._projectionCache = undefined;
 		this.leafId = branchFromId;
 	}
 
@@ -1702,6 +1777,7 @@ export class SessionManager {
 	 * Use this when navigating to re-edit the first user message.
 	 */
 	resetLeaf(): void {
+		this._projectionCache = undefined;
 		this.leafId = null;
 	}
 
@@ -1721,6 +1797,7 @@ export class SessionManager {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
 		const fromId = this.leafId ?? "root";
+		this._projectionCache = undefined;
 		this.leafId = branchFromId;
 		const entry: BranchSummaryEntry = {
 			type: "branch_summary",
