@@ -386,4 +386,31 @@ describe("viewport layout", () => {
 		assert.strictEqual(first.root.children[0]?.lines?.length, 1);
 		assert.strictEqual(second.root.children[0]?.lines?.length, 3);
 	});
+
+	it("preserves logical reading position across width reflows when scrolled away from end", () => {
+		const paragraphs = Array.from({ length: 20 }, (_, i) =>
+			`Paragraph ${String(i).padStart(2, "0")}: the quick brown fox jumps over the lazy sleeping dog across multiple wrapped columns.`,
+		);
+		const scrollView = new ScrollView(new Text(paragraphs.join("\n\n"), 0, 0), { follow: "end" });
+		renderLayoutFrame(scrollView, 80, 6, () => {});
+
+		// Scroll up to Paragraph 10 in wide layout
+		const wideLines = scrollView.render(80);
+		const p10Wide = wideLines.findIndex((line) => stripTerminalSequences(line).includes("Paragraph 10:"));
+		assert.ok(p10Wide > 0);
+		scrollView.scrollTo(p10Wide, { disableFollow: true });
+		const wideFrame = renderLayoutFrame(scrollView, 80, 6, () => {});
+		assert.ok(visibleLines(wideFrame.lines)[0]?.includes("Paragraph 10:"));
+
+		// Shrink sharply from 80 cols -> 32 cols: reading anchor stays on Paragraph 10
+		const narrowFrame = renderLayoutFrame(scrollView, 32, 6, () => {});
+		assert.ok(
+			visibleLines(narrowFrame.lines).slice(0, 2).some((line) => line.includes("Paragraph 10:")),
+			`expected Paragraph 10 at top of narrow viewport, got: ${JSON.stringify(visibleLines(narrowFrame.lines))}`,
+		);
+
+		// Widen back 32 cols -> 80 cols: exact round-trip stability
+		const restoredFrame = renderLayoutFrame(scrollView, 80, 6, () => {});
+		assert.ok(visibleLines(restoredFrame.lines)[0]?.includes("Paragraph 10:"));
+	});
 });

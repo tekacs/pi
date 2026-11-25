@@ -1,5 +1,59 @@
 import { LAYOUT_NODE, type ScrollLayoutNode } from "../layout-node.ts";
 import { type Component, Container } from "../tui.ts";
+import { stripTerminalSequences } from "../utils.ts";
+
+const ANCHOR_MAX_CHARS = 48;
+const ANCHOR_SEARCH_RADIUS = 512;
+
+function normalizeLineText(line: string | undefined): string {
+	if (!line) return "";
+	return stripTerminalSequences(line).replace(/\s+/g, " ").trim();
+}
+
+function captureAnchor(lines: readonly string[], scrollTop: number): { text: string; offset: number } | undefined {
+	const limit = Math.min(lines.length, scrollTop + 4);
+	for (let row = scrollTop; row < limit; row++) {
+		const primary = normalizeLineText(lines[row]);
+		if (primary.length < 4) continue;
+		const next = row + 1 < lines.length ? normalizeLineText(lines[row + 1]) : "";
+		const combined = next ? `${primary} ${next}` : primary;
+		return {
+			text: combined.slice(0, ANCHOR_MAX_CHARS).trim(),
+			offset: row - scrollTop,
+		};
+	}
+	return undefined;
+}
+
+function findAnchorRow(lines: readonly string[], anchor: string, center: number): number | undefined {
+	if (!anchor || lines.length === 0) return undefined;
+	const clampedCenter = Math.max(0, Math.min(lines.length - 1, center));
+	const maxRadius = Math.min(ANCHOR_SEARCH_RADIUS, lines.length);
+	const matchesAt = (row: number): boolean => {
+		const a = normalizeLineText(lines[row]);
+		if (!a) return false;
+		if (a.includes(anchor)) return true;
+		if (row + 1 < lines.length) {
+			const b = normalizeLineText(lines[row + 1]);
+			if (b && `${a} ${b}`.includes(anchor)) return true;
+		}
+		if (row + 2 < lines.length && anchor.length > a.length) {
+			const b = normalizeLineText(lines[row + 1]);
+			const c = normalizeLineText(lines[row + 2]);
+			if (`${a} ${b} ${c}`.includes(anchor)) return true;
+		}
+		return false;
+	};
+	for (let delta = 0; delta <= maxRadius; delta++) {
+		const up = clampedCenter - delta;
+		if (up >= 0 && matchesAt(up)) return up;
+		if (delta > 0) {
+			const down = clampedCenter + delta;
+			if (down < lines.length && matchesAt(down)) return down;
+		}
+	}
+	return undefined;
+}
 
 export type ScrollViewScrollbar = "hidden" | "auto" | "always";
 
@@ -31,6 +85,10 @@ export class ScrollView extends Container {
 	private currentScrollTop = 0;
 	private contentHeight = 0;
 	private currentViewportHeight = 0;
+	private lastContentWidth: number | undefined;
+	private anchorText: string | undefined;
+	private anchorRowOffset = 0;
+	private anchorRatio = 0;
 	private followingEnd: boolean;
 	private followSuppressedAtEnd = false;
 	private requestRenderCallback: (() => void) | undefined;
@@ -141,6 +199,7 @@ export class ScrollView extends Container {
 		this.currentScrollTop = next;
 		this.followingEnd = nextFollowingEnd;
 		this.followSuppressedAtEnd = nextFollowSuppressedAtEnd;
+		this.anchorText = undefined;
 		if (moved) this.markScrollbarActivity();
 		this.requestRenderCallback?.();
 	}
@@ -156,6 +215,7 @@ export class ScrollView extends Container {
 		this.currentScrollTop = next;
 		this.followingEnd = this.followEnd && next === maxScrollTop;
 		this.followSuppressedAtEnd = false;
+		this.anchorText = undefined;
 		if (moved !== 0) this.markScrollbarActivity();
 		if (moved !== 0 || this.followingEnd !== wasFollowingEnd) this.requestRenderCallback?.();
 		return requested - moved;
@@ -168,6 +228,7 @@ export class ScrollView extends Container {
 		this.currentScrollTop = 0;
 		this.followingEnd = this.followEnd && this.contentHeight <= this.currentViewportHeight;
 		this.followSuppressedAtEnd = false;
+		this.anchorText = undefined;
 		if (changed) {
 			this.markScrollbarActivity();
 			this.requestRenderCallback?.();
@@ -180,19 +241,48 @@ export class ScrollView extends Container {
 		this.currentScrollTop = next;
 		this.followingEnd = this.followEnd;
 		this.followSuppressedAtEnd = false;
+		this.anchorText = undefined;
 		if (changed) {
 			this.markScrollbarActivity();
 			this.requestRenderCallback?.();
 		}
 	}
 
-	updateLayout(contentHeight: number, viewportHeight: number, requestRender: () => void): void {
+	updateLayout(
+		contentHeight: number,
+		viewportHeight: number,
+		requestRender: () => void,
+		contentWidth?: number,
+		lines?: readonly string[],
+	): void {
+		const prevWidth = this.lastContentWidth;
+		const widthChanged = contentWidth !== undefined && prevWidth !== undefined && contentWidth !== prevWidth;
 		this.contentHeight = Math.max(0, Math.floor(contentHeight));
 		this.currentViewportHeight = Math.max(0, Math.floor(viewportHeight));
 		this.requestRenderCallback = requestRender;
 		const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
-		if (this.followingEnd) this.currentScrollTop = maxScrollTop;
-		else this.currentScrollTop = Math.max(0, Math.min(this.currentScrollTop, maxScrollTop));
+		if (this.followingEnd) {
+			this.currentScrollTop = maxScrollTop;
+			this.anchorText = undefined;
+		} else if (widthChanged && lines !== undefined && this.anchorText) {
+			const expected = Math.round(this.anchorRatio * maxScrollTop);
+			const matched = findAnchorRow(lines, this.anchorText, expected);
+			const target = matched !== undefined ? matched - this.anchorRowOffset : expected;
+			this.currentScrollTop = Math.max(0, Math.min(maxScrollTop, target));
+		} else {
+			this.currentScrollTop = Math.max(0, Math.min(this.currentScrollTop, maxScrollTop));
+		}
+		if (contentWidth !== undefined) {
+			this.lastContentWidth = contentWidth;
+		}
+		if (!this.followingEnd && !widthChanged && lines !== undefined) {
+			const captured = captureAnchor(lines, this.currentScrollTop);
+			if (captured) {
+				this.anchorText = captured.text;
+				this.anchorRowOffset = captured.offset;
+			}
+			this.anchorRatio = maxScrollTop > 0 ? this.currentScrollTop / maxScrollTop : 0;
+		}
 		if (this.currentScrollTop < maxScrollTop) this.followSuppressedAtEnd = false;
 		if (this.followEnd && this.currentScrollTop === maxScrollTop && !this.followSuppressedAtEnd) {
 			this.followingEnd = true;
