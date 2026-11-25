@@ -512,19 +512,14 @@ function buildRequestBody(
 	const supportsToolSearch = model.compat?.supportsToolSearch ?? false;
 	// Keep the system prompt in a leading developer item, not top-level instructions: GPT-6.2+
 	// appends instructions after input, preventing cache reuse across turns (#12273).
-	const { input, requestTools } = prepareResponsesPrompt(
-		model,
-		context,
-		CODEX_TOOL_CALL_PROVIDERS,
-		{
-			grammarToolInputProperties,
-			supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
-			supportsMidConvoEffort: model.compat?.supportsMidConvoEffort ?? false,
-			supportsAdditionalTools,
-			supportsToolSearch,
-			toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
-		},
-	);
+	const { input, requestTools } = prepareResponsesPrompt(model, context, CODEX_TOOL_CALL_PROVIDERS, {
+		grammarToolInputProperties,
+		supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
+		supportsMidConvoEffort: model.compat?.supportsMidConvoEffort ?? false,
+		supportsAdditionalTools,
+		supportsToolSearch,
+		toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
+	});
 
 	const body: RequestBody = {
 		model: model.id,

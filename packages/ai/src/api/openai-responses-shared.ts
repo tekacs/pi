@@ -240,12 +240,7 @@ export function prepareResponsesPrompt<TApi extends Api>(
 	allowedToolCallProviders: ReadonlySet<string>,
 	options?: ConvertResponsesMessagesOptions,
 ) {
-	const { input, requestTools } = renderResponsesTranscript(
-		model,
-		context,
-		allowedToolCallProviders,
-		options,
-	);
+	const { input, requestTools } = renderResponsesTranscript(model, context, allowedToolCallProviders, options);
 	return { input, requestTools: convertResponsesTools(requestTools, options?.toolOptions) };
 }
 

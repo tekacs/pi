@@ -14,7 +14,13 @@
 
 type EffortReasoning = { effort?: string | null } | null | undefined;
 type EffortModel = { id: string; provider: string; api: string };
-type TranscriptEntry = { role: string; model?: string; provider?: string; api?: string; providerThinkingLevel?: string };
+type TranscriptEntry = {
+	role: string;
+	model?: string;
+	provider?: string;
+	api?: string;
+	providerThinkingLevel?: string;
+};
 
 /** `configuration_update` input item for OpenAI Responses. */
 export function responsesEffortUpdate(effort: string) {
