@@ -652,6 +652,10 @@ export abstract class TuiBase extends Container implements TUI {
 
 	protected resetRenderState(): void {}
 
+	protected handleTerminalResize(): void {
+		this.requestRender();
+	}
+
 	protected beforeTerminalStart(): void {}
 
 	protected afterTerminalStart(): void {}
@@ -1057,7 +1061,7 @@ export abstract class TuiBase extends Container implements TUI {
 		this.beforeTerminalStart();
 		this.terminal.start(
 			(data) => this.handleTerminalInput(data),
-			() => this.requestRender(),
+			() => this.handleTerminalResize(),
 		);
 		this.afterTerminalStart();
 		this.terminal.hideCursor();

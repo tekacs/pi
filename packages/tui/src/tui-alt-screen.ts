@@ -509,6 +509,14 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.currentLayout = undefined;
 	}
 
+	protected override handleTerminalResize(): void {
+		// Force a full repaint on SIGWINCH: if the PTY briefly dipped to a smaller
+		// client geometry and returned to its original dimensions before the single
+		// coalesced SIGWINCH arrived, rows outside the transient clamp were erased
+		// in the emulator even though `columns x rows` now matches `previousScreen`.
+		this.requestRender(true);
+	}
+
 	scrollBy(lines: number): void {
 		this.getPrimaryScrollView().scrollBy(lines);
 		this.requestViewRender();

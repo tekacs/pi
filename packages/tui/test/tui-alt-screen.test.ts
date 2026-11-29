@@ -2385,4 +2385,28 @@ describe("TuiAltScreen", () => {
 		assert.ok(tui.viewportTop < topWithoutMenu);
 		tui.stop();
 	});
+
+	it("repaints rows wiped by a coalesced shrink-and-restore SIGWINCH back to the same dimensions", async () => {
+		const terminal = new RecordingTerminal(30, 8);
+		const tui = new TuiAltScreen(terminal, undefined, undefined, { copyOnSelect: false });
+		tui.addChild(
+			new Text(
+				Array.from({ length: 8 }, (_, idx) => `row-${idx + 1}-footer-sentinel`).join("\n"),
+				0,
+				0,
+			),
+		);
+		tui.start();
+		await terminal.waitForRender();
+		let viewport = await terminal.flushAndGetViewport();
+		assert.strictEqual(viewport[7]?.trimEnd(), "row-8-footer-sentinel");
+
+		// Simulate a second client briefly clamping the PTY to 30x4 and detaching back to 30x8
+		// within one kernel SIGWINCH delivery window (xterm erases rows 5..8 on the 30x4 dip).
+		terminal.resizeCoalesced(30, 4, 30, 8);
+		await terminal.waitForRender();
+		viewport = await terminal.flushAndGetViewport();
+		assert.strictEqual(viewport[7]?.trimEnd(), "row-8-footer-sentinel");
+		tui.stop();
+	});
 });

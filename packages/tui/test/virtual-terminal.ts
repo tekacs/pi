@@ -127,6 +127,19 @@ export class VirtualTerminal implements Terminal {
 	}
 
 	/**
+	 * Simulate a rapid shrink-and-restore PTY clamp coalesced into one SIGWINCH
+	 */
+	resizeCoalesced(tempCols: number, tempRows: number, finalCols: number, finalRows: number): void {
+		this.xterm.resize(tempCols, tempRows);
+		this._columns = finalCols;
+		this._rows = finalRows;
+		this.xterm.resize(finalCols, finalRows);
+		if (this.resizeHandler) {
+			this.resizeHandler();
+		}
+	}
+
+	/**
 	 * Wait for all pending writes to complete. Viewport and scroll buffer will be updated.
 	 */
 	async flush(): Promise<void> {
