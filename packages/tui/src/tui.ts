@@ -433,7 +433,7 @@ export function dispatchMouseToChildLines(
  */
 export class Container implements Component {
 	children: Component[] = [];
-	private childLines?: ChildLines;
+	private childLinesByWidth = new Map<number, ChildLines>();
 
 	addChild(component: Component): void {
 		this.children.push(component);
@@ -448,9 +448,11 @@ export class Container implements Component {
 
 	clear(): void {
 		this.children = [];
+		this.childLinesByWidth.clear();
 	}
 
 	invalidate(): void {
+		this.childLinesByWidth.clear();
 		for (const child of this.children) {
 			child.invalidate?.();
 		}
@@ -459,17 +461,22 @@ export class Container implements Component {
 	handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | undefined {
 		if (event.y < 0 || event.y >= event.height) return undefined;
 		const layout =
-			this.childLines?.width === event.width
-				? this.childLines
-				: renderChildLines(this.children, event.width, undefined);
+			this.childLinesByWidth.get(event.width) ?? renderChildLines(this.children, event.width, undefined);
 		const result = dispatchMouseToChildLines(layout, event);
 		if (result?.focus && (this as Component).handleInput) return { ...result, focusTarget: this };
 		return result;
 	}
 
 	render(width: number): readonly string[] {
-		this.childLines = renderChildLines(this.children, width, this.childLines);
-		return this.childLines.lines;
+		const prev = this.childLinesByWidth.get(width);
+		const next = renderChildLines(this.children, width, prev);
+		this.childLinesByWidth.delete(width);
+		if (this.childLinesByWidth.size >= 4) {
+			const oldest = this.childLinesByWidth.keys().next().value;
+			if (oldest !== undefined) this.childLinesByWidth.delete(oldest);
+		}
+		this.childLinesByWidth.set(width, next);
+		return next.lines;
 	}
 }
 

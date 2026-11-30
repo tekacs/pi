@@ -24,9 +24,9 @@ export class Box implements Component {
 	private paddingY: number;
 	private bgFn?: (text: string) => string;
 
-	// Cache for rendered output
-	private cache?: RenderCache;
-	private childLines?: ChildLines;
+	// 4-width LRU caches so alternating client geometries avoid re-padding unchanged Box subtrees
+	private cacheByWidth = new Map<number, RenderCache>();
+	private childLinesByWidth = new Map<number, ChildLines>();
 
 	constructor(paddingX = 1, paddingY = 1, bgFn?: (text: string) => string) {
 		this.paddingX = paddingX;
@@ -63,8 +63,8 @@ export class Box implements Component {
 	}
 
 	private invalidateCache(): void {
-		this.cache = undefined;
-		this.childLines = undefined;
+		this.cacheByWidth.clear();
+		this.childLinesByWidth.clear();
 	}
 
 	invalidate(): void {
@@ -81,9 +81,7 @@ export class Box implements Component {
 		if (contentY < 0 || contentX < 0 || contentX >= contentWidth) return undefined;
 
 		const layout =
-			this.childLines?.width === contentWidth
-				? this.childLines
-				: renderChildLines(this.children, contentWidth, undefined);
+			this.childLinesByWidth.get(contentWidth) ?? renderChildLines(this.children, contentWidth, undefined);
 		return dispatchMouseToChildLines(layout, { ...event, x: contentX, y: contentY, width: contentWidth });
 	}
 
@@ -95,10 +93,15 @@ export class Box implements Component {
 		const contentWidth = Math.max(1, width - this.paddingX * 2);
 		const leftPad = " ".repeat(this.paddingX);
 
-		// Keep the child lines unpadded: unchanged children keep their line array, so the cache check
-		// below is one identity comparison. Padding here would create new strings every frame.
-		this.childLines = renderChildLines(this.children, contentWidth, this.childLines);
-		const childLines = this.childLines.lines;
+		const prevChild = this.childLinesByWidth.get(contentWidth);
+		const nextChild = renderChildLines(this.children, contentWidth, prevChild);
+		this.childLinesByWidth.delete(contentWidth);
+		if (this.childLinesByWidth.size >= 4) {
+			const oldest = this.childLinesByWidth.keys().next().value;
+			if (oldest !== undefined) this.childLinesByWidth.delete(oldest);
+		}
+		this.childLinesByWidth.set(contentWidth, nextChild);
+		const childLines = nextChild.lines;
 
 		if (childLines.length === 0) {
 			return [];
@@ -108,8 +111,10 @@ export class Box implements Component {
 		const bgSample = this.bgFn ? this.bgFn("test") : undefined;
 
 		// Check cache validity
-		const cache = this.cache;
+		const cache = this.cacheByWidth.get(width);
 		if (cache?.childLines === childLines && cache.width === width && cache.bgSample === bgSample) {
+			this.cacheByWidth.delete(width);
+			this.cacheByWidth.set(width, cache);
 			return cache.lines;
 		}
 
@@ -133,7 +138,12 @@ export class Box implements Component {
 
 		// Update cache
 		flattenLines(result);
-		this.cache = { childLines, width, bgSample, lines: result };
+		this.cacheByWidth.delete(width);
+		if (this.cacheByWidth.size >= 4) {
+			const oldest = this.cacheByWidth.keys().next().value;
+			if (oldest !== undefined) this.cacheByWidth.delete(oldest);
+		}
+		this.cacheByWidth.set(width, { childLines, width, bgSample, lines: result });
 
 		return result;
 	}

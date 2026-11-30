@@ -320,10 +320,10 @@ export class Markdown implements Component {
 	private options: MarkdownOptions;
 	private defaultStylePrefix?: string;
 
-	// Cache for rendered output
+	// Small 4-width LRU cache so multi-client resize oscillations (e.g. phone 72/87 <-> desktop 150)
+	// reuse already-wrapped lines in O(1) without re-running Marked.lexer + ANSI line wrapping.
 	private cachedText?: string;
-	private cachedWidth?: number;
-	private cachedLines?: string[];
+	private widthCache = new Map<number, readonly string[]>();
 	// Parsed tokens depend only on the source, so they survive theme and width invalidation. Held weakly: a token tree is
 	// about ten times the size of its source, and every message of a long transcript keeps a Markdown component. The
 	// tokens survive a burst of re-renders, such as a theme preview, and are collected afterwards.
@@ -366,14 +366,30 @@ export class Markdown implements Component {
 
 	private clearRenderCache(): void {
 		this.cachedText = undefined;
-		this.cachedWidth = undefined;
-		this.cachedLines = undefined;
+		this.widthCache.clear();
+	}
+
+	private storeWidthCache(width: number, lines: readonly string[]): void {
+		if (this.cachedText !== this.text) {
+			this.widthCache.clear();
+			this.cachedText = this.text;
+		}
+		this.widthCache.delete(width);
+		if (this.widthCache.size >= 4) {
+			const oldest = this.widthCache.keys().next().value;
+			if (oldest !== undefined) this.widthCache.delete(oldest);
+		}
+		this.widthCache.set(width, lines);
 	}
 
 	render(width: number): readonly string[] {
-		// Check cache
-		if (this.cachedLines && this.cachedText === this.text && this.cachedWidth === width) {
-			return this.cachedLines;
+		if (this.cachedText === this.text) {
+			const hit = this.widthCache.get(width);
+			if (hit) {
+				this.widthCache.delete(width);
+				this.widthCache.set(width, hit);
+				return hit;
+			}
 		}
 
 		// Calculate available width for content (subtract horizontal padding)
@@ -384,10 +400,7 @@ export class Markdown implements Component {
 		if (!text || text.trim() === "") {
 			this.blocks = undefined;
 			const result: string[] = [];
-			// Update cache
-			this.cachedText = this.text;
-			this.cachedWidth = width;
-			this.cachedLines = result;
+			this.storeWidthCache(width, result);
 			return result;
 		}
 
@@ -438,12 +451,10 @@ export class Markdown implements Component {
 		// Combine top padding, content, and bottom padding
 		const result = emptyLines.concat(contentLines, emptyLines);
 
-		// Update cache
-		this.cachedText = this.text;
-		this.cachedWidth = width;
-		this.cachedLines = result;
+		const finalResult = result.length > 0 ? result : [""];
+		this.storeWidthCache(width, finalResult);
 
-		return result.length > 0 ? result : [""];
+		return finalResult;
 	}
 
 	/** Render one top-level block to output lines: wrapped, with margins, and padded or backgrounded to the width. */

@@ -88,4 +88,24 @@ describe("container output reuse", () => {
 		container.handleMouse(wheelAt(1, 20, 3));
 		assert.deepStrictEqual(hits, ["second", "first"]);
 	});
+
+	it("retains multi-width LRU output across alternating phone and desktop widths", () => {
+		const text = new Text("multi-client session text wrapping cleanly across widths", 1, 0);
+		const box = new Box(1, 0);
+		box.addChild(text);
+		const outer = new Container();
+		outer.addChild(box);
+
+		const w87 = outer.render(87);
+		const w150 = outer.render(150);
+		const w72 = outer.render(72);
+
+		assert.strictEqual(outer.render(87), w87);
+		assert.strictEqual(outer.render(150), w150);
+		assert.strictEqual(outer.render(72), w72);
+
+		text.setText("updated text");
+		assert.notStrictEqual(outer.render(87), w87);
+		assert.notStrictEqual(outer.render(150), w150);
+	});
 });

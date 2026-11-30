@@ -10,10 +10,10 @@ export class Text implements Component {
 	private paddingY: number; // Top/bottom padding
 	private customBgFn?: (text: string) => string;
 
-	// Cache for rendered output
+	// Small multi-width LRU cache (e.g. phone portrait, phone landscape, desktop split, desktop full)
+	// so bouncing a multi-thousand-message session across attached Petty clients is O(1).
 	private cachedText?: string;
-	private cachedWidth?: number;
-	private cachedLines?: string[];
+	private widthCache = new Map<number, readonly string[]>();
 
 	constructor(text: string = "", paddingX: number = 1, paddingY: number = 1, customBgFn?: (text: string) => string) {
 		this.text = text;
@@ -26,16 +26,12 @@ export class Text implements Component {
 		// Renderers often set the same text on every update; keep the wrapped lines then.
 		if (text === this.text) return;
 		this.text = text;
-		this.cachedText = undefined;
-		this.cachedWidth = undefined;
-		this.cachedLines = undefined;
+		this.invalidate();
 	}
 
 	setCustomBgFn(customBgFn?: (text: string) => string): void {
 		this.customBgFn = customBgFn;
-		this.cachedText = undefined;
-		this.cachedWidth = undefined;
-		this.cachedLines = undefined;
+		this.invalidate();
 	}
 
 	setPaddingX(paddingX: number): void {
@@ -45,22 +41,36 @@ export class Text implements Component {
 
 	invalidate(): void {
 		this.cachedText = undefined;
-		this.cachedWidth = undefined;
-		this.cachedLines = undefined;
+		this.widthCache.clear();
+	}
+
+	private storeWidthCache(width: number, lines: readonly string[]): void {
+		if (this.cachedText !== this.text) {
+			this.widthCache.clear();
+			this.cachedText = this.text;
+		}
+		this.widthCache.delete(width);
+		if (this.widthCache.size >= 4) {
+			const oldest = this.widthCache.keys().next().value;
+			if (oldest !== undefined) this.widthCache.delete(oldest);
+		}
+		this.widthCache.set(width, lines);
 	}
 
 	render(width: number): readonly string[] {
-		// Check cache
-		if (this.cachedLines && this.cachedText === this.text && this.cachedWidth === width) {
-			return this.cachedLines;
+		if (this.cachedText === this.text) {
+			const hit = this.widthCache.get(width);
+			if (hit) {
+				this.widthCache.delete(width);
+				this.widthCache.set(width, hit);
+				return hit;
+			}
 		}
 
 		// Don't render anything if there's no actual text
 		if (!this.text || this.text.trim() === "") {
 			const result: string[] = [];
-			this.cachedText = this.text;
-			this.cachedWidth = width;
-			this.cachedLines = result;
+			this.storeWidthCache(width, result);
 			return result;
 		}
 
@@ -105,11 +115,9 @@ export class Text implements Component {
 		const result = [...emptyLines, ...contentLines, ...emptyLines];
 		flattenLines(result);
 
-		// Update cache
-		this.cachedText = this.text;
-		this.cachedWidth = width;
-		this.cachedLines = result;
+		const finalResult = result.length > 0 ? result : [""];
+		this.storeWidthCache(width, finalResult);
 
-		return result.length > 0 ? result : [""];
+		return finalResult;
 	}
 }
